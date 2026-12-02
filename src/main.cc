@@ -1338,6 +1338,25 @@ int main (int argc, const char * argv[])
 	modify_grid_for_TF( rh_Poisson, rh_TF, cf );
 	//rh_TF.output();
 
+	if (cf.getValueSafe<bool>("setup", "require_transfer_k_coverage", false))
+	{
+		try {
+			if (!bspectral_sampling)
+				throw std::runtime_error("require_transfer_k_coverage requires kspace_TF=yes");
+			convolution::check_kspace_transfer_coverage(*the_transfer_function_plugin, rh_TF,
+			                                           lbaseTF, lmax, boxlength);
+			LOGUSER("Input transfer table covers the nonzero Fourier modes at levels %u--%u", lbaseTF, lmax);
+		} catch (const std::runtime_error &error) {
+			if (MUSIC::mpi::is_root())
+				LOGERR("%s", error.what());
+			delete the_transfer_function_plugin;
+#ifdef USE_MPI
+			MPI_Finalize();
+#endif
+			return EXIT_FAILURE;
+		}
+	}
+
 	LOGUSER("Grid structure for Poisson solver:");
 	rh_Poisson.output_log();
 	LOGUSER("Grid structure for density convolution:");

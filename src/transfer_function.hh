@@ -74,6 +74,9 @@ public:
 	
 	//! return minimum wave number allowed
 	virtual double get_kmin( void ) = 0;
+
+	//! Return the inclusive endpoints of the input table, when available.
+	virtual bool get_tabulated_k_bounds(double &, double &) const { return false; }
 	
 	//! return if density transfer function is distinct for baryons and DM
 	bool tf_is_distinct( void )

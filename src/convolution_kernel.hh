@@ -24,6 +24,12 @@
 namespace convolution
 {
 
+//! Check the nonzero Fourier modes of the density convolution against the input table.
+void check_kspace_transfer_coverage(const transfer_function &tf,
+                                    const refinement_hierarchy &refh,
+                                    unsigned levelmin, unsigned levelmax,
+                                    double boxlength);
+
 //! encapsulates all parameters required for transfer function convolution
 struct parameters
 {

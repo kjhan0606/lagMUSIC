@@ -19,6 +19,8 @@
 #include <cstring>
 #include <climits>
 #include <cerrno>
+#include <iomanip>
+#include <sstream>
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/types.h>
@@ -32,6 +34,42 @@ double T0 = 1.0;
 
 namespace convolution
 {
+
+void check_kspace_transfer_coverage(const transfer_function &tf,
+                                    const refinement_hierarchy &refh,
+                                    unsigned levelmin, unsigned levelmax,
+                                    double boxlength)
+{
+	double table_min, table_max;
+	if (!tf.get_tabulated_k_bounds(table_min, table_max))
+		throw std::runtime_error("require_transfer_k_coverage needs a tabulated transfer function with reported endpoints");
+
+	for (unsigned level = levelmin; level <= levelmax; ++level)
+	{
+		// Match kernel_k::fetch_kernel: refined patches double their FFT
+		// dimensions and physical length, while the periodic base does not.
+		const int padding = level == levelmin ? 1 : 2;
+		const int nx = padding * refh.size(level, 0);
+		const int ny = padding * refh.size(level, 1);
+		const int nz = padding * refh.size(level, 2);
+		const double patch_length = std::ldexp(static_cast<double>(nx), -static_cast<int>(level)) * boxlength;
+		const double kfund = 2.0 * M_PI / patch_length;
+		const double ix = nx / 2, iy = ny / 2, iz = nz / 2;
+		const double corner = kfund * std::sqrt(ix * ix + iy * iy + iz * iz);
+		if (corner == 0.0) // the DC mode is handled separately
+			continue;
+		if (!(table_min <= kfund && corner <= table_max))
+		{
+			std::ostringstream message;
+			message << std::setprecision(12)
+			        << "Transfer table does not cover level " << level
+			        << " Fourier modes [" << kfund << ", " << corner
+			        << "] h/Mpc; table spans [" << table_min << ", "
+			        << table_max << "] h/Mpc";
+			throw std::runtime_error(message.str());
+		}
+	}
+}
 
 std::map<std::string, kernel_creator *> &
 get_kernel_map()

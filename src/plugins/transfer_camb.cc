@@ -377,6 +377,12 @@ public:
   inline double get_kmax(void) {
     return pow(10.0, m_tab_k[m_tab_k.size() - 2]);
   }
+
+  bool get_tabulated_k_bounds(double &kmin, double &kmax) const override {
+    kmin = m_kmin;
+    kmax = m_kmax;
+    return true;
+  }
 };
 
 namespace {

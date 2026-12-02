@@ -15,8 +15,6 @@ private:
   std::string m_filename_Pk, m_filename_Tk;
   std::vector<double> m_tab_k, m_tab_Tk_tot, m_tab_Tk_cdm, m_tab_Tk_baryon;
   std::vector<double> m_tab_Tvk_tot, m_tab_Tvk_cdm, m_tab_Tvk_baryon;
-  gsl_interp_accel *acc_tot, *acc_cdm, *acc_baryon;
-  gsl_interp_accel *acc_vtot, *acc_vcdm, *acc_vbaryon;
   gsl_spline *spline_tot, *spline_cdm, *spline_baryon;
   gsl_spline *spline_vtot, *spline_vcdm, *spline_vbaryon;
 
@@ -212,13 +210,6 @@ public:
 
     read_table();
 
-    acc_tot = gsl_interp_accel_alloc();
-    acc_cdm = gsl_interp_accel_alloc();
-    acc_baryon = gsl_interp_accel_alloc();
-    acc_vtot = gsl_interp_accel_alloc();    //>[150609SH: add]
-    acc_vcdm = gsl_interp_accel_alloc();    //>[150609SH: add]
-    acc_vbaryon = gsl_interp_accel_alloc(); //>[150609SH: add]
-
     spline_tot = gsl_spline_alloc(gsl_interp_cspline, m_tab_k.size());
     spline_cdm = gsl_spline_alloc(gsl_interp_cspline, m_tab_k.size());
     spline_baryon = gsl_spline_alloc(gsl_interp_cspline, m_tab_k.size());
@@ -250,13 +241,15 @@ public:
     gsl_spline_free(spline_vtot);
     gsl_spline_free(spline_vcdm);    //>[150609SH: add]
     gsl_spline_free(spline_vbaryon); //>[150609SH: add]
+  }
 
-    gsl_interp_accel_free(acc_tot);
-    gsl_interp_accel_free(acc_cdm);
-    gsl_interp_accel_free(acc_baryon);
-    gsl_interp_accel_free(acc_vtot);
-    gsl_interp_accel_free(acc_vcdm);    //>[150609SH: add]
-    gsl_interp_accel_free(acc_vbaryon); //>[150609SH: add]
+  static double evaluate_spline(const gsl_spline *spline, double log_k) {
+    // Fourier convolution evaluates shared splines from multiple threads.
+    thread_local gsl_interp_accel accelerator{};
+    // A different CAMB table may have fewer intervals than the last one.
+    if (accelerator.cache >= spline->size - 1)
+      gsl_interp_accel_reset(&accelerator);
+    return gsl_spline_eval(spline, log_k, &accelerator);
   }
 
   // linear interpolation in log-log
@@ -351,28 +344,28 @@ public:
     switch (type) {
     case cdm:
       if (m_lin_cdm_interp)
-        return gsl_spline_eval(spline_cdm, lk, acc_cdm);
-      return pow(10.0, gsl_spline_eval(spline_cdm, lk, acc_cdm));
+        return evaluate_spline(spline_cdm, lk);
+      return pow(10.0, evaluate_spline(spline_cdm, lk));
     case baryon:
       if (m_lin_baryon_interp)
-        return gsl_spline_eval(spline_baryon, lk, acc_baryon);
-      return pow(10.0, gsl_spline_eval(spline_baryon, lk, acc_baryon));
+        return evaluate_spline(spline_baryon, lk);
+      return pow(10.0, evaluate_spline(spline_baryon, lk));
     case vtotal:
       if (m_lin_vtot_interp)
-        return gsl_spline_eval(spline_vtot, lk, acc_vtot);
-      return pow(10.0, gsl_spline_eval(spline_vtot, lk, acc_vtot)); //MvD
+        return evaluate_spline(spline_vtot, lk);
+      return pow(10.0, evaluate_spline(spline_vtot, lk));
     case vcdm:
       if (m_lin_vcdm_interp)
-        return gsl_spline_eval(spline_vcdm, lk, acc_vcdm);
-      return pow(10.0, gsl_spline_eval(spline_vcdm, lk, acc_vcdm));
+        return evaluate_spline(spline_vcdm, lk);
+      return pow(10.0, evaluate_spline(spline_vcdm, lk));
     case vbaryon:
       if (m_lin_vbaryon_interp)
-        return gsl_spline_eval(spline_vbaryon, lk, acc_vbaryon);
-      return pow(10.0, gsl_spline_eval(spline_vbaryon, lk, acc_vbaryon));
+        return evaluate_spline(spline_vbaryon, lk);
+      return pow(10.0, evaluate_spline(spline_vbaryon, lk));
     case total:
       if (m_lin_tot_interp)
-        return gsl_spline_eval(spline_tot, lk, acc_tot);
-      return pow(10.0, gsl_spline_eval(spline_tot, lk, acc_tot));
+        return evaluate_spline(spline_tot, lk);
+      return pow(10.0, evaluate_spline(spline_tot, lk));
     default:
       throw std::runtime_error(
           "Invalid type requested in transfer function evaluation");

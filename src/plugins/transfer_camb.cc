@@ -9,8 +9,6 @@
 
 #include "transfer_function.hh"
 
-const double tiny = 1e-30;
-
 class transfer_CAMB_plugin : public transfer_function_plugin {
 
 private:
@@ -25,12 +23,20 @@ private:
   double m_kmin, m_kmax, m_Omega_b, m_Omega_m, m_zstart;
   unsigned m_nlines;
 
-  bool m_linbaryoninterp;
+  // Transfer functions can cross zero (e.g. baryon acoustic oscillations).
+  // Log-log interpolation is only valid when every tabulated value is > 0.
+  bool m_lin_tot_interp, m_lin_cdm_interp, m_lin_baryon_interp;
+  bool m_lin_vtot_interp, m_lin_vcdm_interp, m_lin_vbaryon_interp;
 
   void read_table(void) {
 
     m_nlines = 0;
-    m_linbaryoninterp = false;
+    m_lin_tot_interp = false;
+    m_lin_cdm_interp = false;
+    m_lin_baryon_interp = false;
+    m_lin_vtot_interp = false;
+    m_lin_vcdm_interp = false;
+    m_lin_vbaryon_interp = false;
 
 #ifdef WITH_MPI
     if (MPI::COMM_WORLD.Get_rank() == 0) {
@@ -97,7 +103,12 @@ private:
 	if( m_Omega_b < 1e-6 ) Tkvtot = Tkvc;
 	else Tkvtot=((m_Omega_m-m_Omega_b)*Tkvc+m_Omega_b*Tkvb)/m_Omega_m; //MvD
 
-        m_linbaryoninterp |= Tkb < 0.0 || Tkvb < 0.0;
+        m_lin_tot_interp |= Tktot <= 0.0;
+        m_lin_cdm_interp |= Tkc <= 0.0;
+        m_lin_baryon_interp |= Tkb <= 0.0;
+        m_lin_vtot_interp |= Tkvtot <= 0.0;
+        m_lin_vcdm_interp |= Tkvc <= 0.0;
+        m_lin_vbaryon_interp |= Tkvb <= 0.0;
 
         m_tab_k.push_back(log10(k));
 
@@ -117,24 +128,32 @@ private:
       }
 
       for (size_t i = 0; i < m_tab_k.size(); ++i) {
-        m_tab_Tk_tot[i] = log10(m_tab_Tk_tot[i]);
-        m_tab_Tk_cdm[i] = log10(m_tab_Tk_cdm[i]);
-        m_tab_Tvk_cdm[i] = log10(m_tab_Tvk_cdm[i]);
-        m_tab_Tvk_tot[i] = log10(m_tab_Tvk_tot[i]);
-
-        if (!m_linbaryoninterp) {
+        if (!m_lin_tot_interp) m_tab_Tk_tot[i] = log10(m_tab_Tk_tot[i]);
+        if (!m_lin_cdm_interp) m_tab_Tk_cdm[i] = log10(m_tab_Tk_cdm[i]);
+        if (!m_lin_baryon_interp)
           m_tab_Tk_baryon[i] = log10(m_tab_Tk_baryon[i]);
+        if (!m_lin_vtot_interp) m_tab_Tvk_tot[i] = log10(m_tab_Tvk_tot[i]);
+        if (!m_lin_vcdm_interp) m_tab_Tvk_cdm[i] = log10(m_tab_Tvk_cdm[i]);
+        if (!m_lin_vbaryon_interp)
           m_tab_Tvk_baryon[i] = log10(m_tab_Tvk_baryon[i]);
-        }
       }
 
       ifs.close();
 
       LOGINFO("Read CAMB transfer function table with %d rows", m_nlines);
 
-      if (m_linbaryoninterp)
-        LOGINFO("Using log-lin interpolation for baryons\n    (TF is not "
-                "positive definite)");
+      if (m_lin_tot_interp)
+        LOGINFO("Using signed log-k interpolation for total density transfer");
+      if (m_lin_cdm_interp)
+        LOGINFO("Using signed log-k interpolation for CDM density transfer");
+      if (m_lin_baryon_interp)
+        LOGINFO("Using signed log-k interpolation for baryon density transfer");
+      if (m_lin_vtot_interp)
+        LOGINFO("Using signed log-k interpolation for total velocity transfer");
+      if (m_lin_vcdm_interp)
+        LOGINFO("Using signed log-k interpolation for CDM velocity transfer");
+      if (m_lin_vbaryon_interp)
+        LOGINFO("Using signed log-k interpolation for baryon velocity transfer");
 
 #ifdef WITH_MPI
     }
@@ -161,6 +180,23 @@ private:
                           0); //>[150609SH: add]
     MPI::COMM_WORLD.Bcast(&m_tab_Tvk_baryon[0], n, MPI_DOUBLE,
                           0); //>[150609SH: add]
+
+    int signed_interp_flags[6] = {0, 0, 0, 0, 0, 0};
+    if (MPI::COMM_WORLD.Get_rank() == 0) {
+      signed_interp_flags[0] = m_lin_tot_interp;
+      signed_interp_flags[1] = m_lin_cdm_interp;
+      signed_interp_flags[2] = m_lin_baryon_interp;
+      signed_interp_flags[3] = m_lin_vtot_interp;
+      signed_interp_flags[4] = m_lin_vcdm_interp;
+      signed_interp_flags[5] = m_lin_vbaryon_interp;
+    }
+    MPI::COMM_WORLD.Bcast(signed_interp_flags, 6, MPI_INT, 0);
+    m_lin_tot_interp = signed_interp_flags[0] != 0;
+    m_lin_cdm_interp = signed_interp_flags[1] != 0;
+    m_lin_baryon_interp = signed_interp_flags[2] != 0;
+    m_lin_vtot_interp = signed_interp_flags[3] != 0;
+    m_lin_vcdm_interp = signed_interp_flags[4] != 0;
+    m_lin_vbaryon_interp = signed_interp_flags[5] != 0;
 
 #endif
   }
@@ -237,30 +273,38 @@ public:
     case cdm:
       v1 = m_tab_Tk_cdm[n1];
       v2 = m_tab_Tk_cdm[n];
+      if (m_lin_cdm_interp)
+        return (v2 - v1) / dk * delk + v2;
       return pow(10.0, (v2 - v1) / dk * (delk) + v2);
     case baryon:
       v1 = m_tab_Tk_baryon[n1];
       v2 = m_tab_Tk_baryon[n];
-      if (m_linbaryoninterp)
-        return std::max((v2 - v1) / dk * (delk) + v2, tiny);
+      if (m_lin_baryon_interp)
+        return (v2 - v1) / dk * delk + v2;
       return pow(10.0, (v2 - v1) / dk * (delk) + v2);
     case vtotal: //>[150609SH: add]
       v1 = m_tab_Tvk_tot[n1];
       v2 = m_tab_Tvk_tot[n];
+      if (m_lin_vtot_interp)
+        return (v2 - v1) / dk * delk + v2;
       return pow(10.0, (v2 - v1) / dk * (delk) + v2);
     case vcdm: //>[150609SH: add]
       v1 = m_tab_Tvk_cdm[n1];
       v2 = m_tab_Tvk_cdm[n];
+      if (m_lin_vcdm_interp)
+        return (v2 - v1) / dk * delk + v2;
       return pow(10.0, (v2 - v1) / dk * (delk) + v2);
     case vbaryon: //>[150609SH: add]
       v1 = m_tab_Tvk_baryon[n1];
       v2 = m_tab_Tvk_baryon[n];
-      if (m_linbaryoninterp)
-        return std::max((v2 - v1) / dk * (delk) + v2, tiny);
+      if (m_lin_vbaryon_interp)
+        return (v2 - v1) / dk * delk + v2;
       return pow(10.0, (v2 - v1) / dk * (delk) + v2);
     case total:
       v1 = m_tab_Tk_tot[n1];
       v2 = m_tab_Tk_tot[n];
+      if (m_lin_tot_interp)
+        return (v2 - v1) / dk * delk + v2;
       return pow(10.0, (v2 - v1) / dk * (delk) + v2);
     default:
       throw std::runtime_error(
@@ -275,20 +319,24 @@ public:
     if (k < m_kmin) {
       switch (type) {
       case cdm:
+        if (m_lin_cdm_interp) return m_tab_Tk_cdm[0];
         return pow(10.0, m_tab_Tk_cdm[0]);
       case baryon:
-        if (m_linbaryoninterp)
+        if (m_lin_baryon_interp)
           return m_tab_Tk_baryon[0];
         return pow(10.0, m_tab_Tk_baryon[0]);
       case vtotal:
+        if (m_lin_vtot_interp) return m_tab_Tvk_tot[0];
         return pow(10.0, m_tab_Tvk_tot[0]);
       case vcdm:
+        if (m_lin_vcdm_interp) return m_tab_Tvk_cdm[0];
         return pow(10.0, m_tab_Tvk_cdm[0]);
       case vbaryon:
-        if (m_linbaryoninterp)
+        if (m_lin_vbaryon_interp)
           return m_tab_Tvk_baryon[0];
         return pow(10.0, m_tab_Tvk_baryon[0]);
       case total:
+        if (m_lin_tot_interp) return m_tab_Tk_tot[0];
         return pow(10.0, m_tab_Tk_tot[0]);
       default:
         throw std::runtime_error(
@@ -302,20 +350,28 @@ public:
     double lk = log10(k);
     switch (type) {
     case cdm:
+      if (m_lin_cdm_interp)
+        return gsl_spline_eval(spline_cdm, lk, acc_cdm);
       return pow(10.0, gsl_spline_eval(spline_cdm, lk, acc_cdm));
     case baryon:
-      if (m_linbaryoninterp)
+      if (m_lin_baryon_interp)
         return gsl_spline_eval(spline_baryon, lk, acc_baryon);
       return pow(10.0, gsl_spline_eval(spline_baryon, lk, acc_baryon));
     case vtotal:
+      if (m_lin_vtot_interp)
+        return gsl_spline_eval(spline_vtot, lk, acc_vtot);
       return pow(10.0, gsl_spline_eval(spline_vtot, lk, acc_vtot)); //MvD
     case vcdm:
+      if (m_lin_vcdm_interp)
+        return gsl_spline_eval(spline_vcdm, lk, acc_vcdm);
       return pow(10.0, gsl_spline_eval(spline_vcdm, lk, acc_vcdm));
     case vbaryon:
-      if (m_linbaryoninterp)
+      if (m_lin_vbaryon_interp)
         return gsl_spline_eval(spline_vbaryon, lk, acc_vbaryon);
       return pow(10.0, gsl_spline_eval(spline_vbaryon, lk, acc_vbaryon));
     case total:
+      if (m_lin_tot_interp)
+        return gsl_spline_eval(spline_tot, lk, acc_tot);
       return pow(10.0, gsl_spline_eval(spline_tot, lk, acc_tot));
     default:
       throw std::runtime_error(
